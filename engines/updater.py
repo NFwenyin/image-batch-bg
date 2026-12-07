@@ -37,11 +37,10 @@ import threading
 import urllib.error
 import urllib.request
 
-# ———————— 需要修改为你的仓库信息 ————————
-# 格式：https://github.com/<OWNER>/<REPO>
-GITHUB_OWNER = "your-github-username"
-GITHUB_REPO = "图片批量换底色"
-# ———————————————————————————————————————
+# ———————— GitHub 仓库信息（自动更新会从这里读取） ————————
+GITHUB_OWNER = "NFwenyin"
+GITHUB_REPO = "image-batch-bg"
+# —————————————————————————————————————————————————————————
 
 GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
 UA = "ImageBatchUpdater/3.1"
