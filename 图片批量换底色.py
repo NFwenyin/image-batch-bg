@@ -36,18 +36,20 @@ from engines.matte_depth import DEFAULT_DEPTH, adjust_matte_depth
 from engines.updater import Updater, run_update_bat, compare_versions
 
 APP_TITLE = "图片批量换底色"
-APP_VERSION = "3.1.1"
+APP_VERSION = "3.1.2"
 APP_SUBTITLE = "批量抠图 · 换底色 · 导出"
 ENGINE_HIVISION = "HivisionIDPhotos · MODNet"
 ENGINE_LIYING = "LiYing · RMBG-1.4"
 
+# 底色预设：公安机关证件照常用色（白 / 蓝 / 红 / 深蓝 / 浅灰）+ 海马体风格渐变
+# 纯色写法：(name, (r, g, b))；渐变写法：(name, ("G", 顶部 rgb, 底部 rgb))
 PRESETS = (
     ("白色", (255, 255, 255)),
     ("蓝色", (67, 142, 219)),
     ("红色", (213, 43, 30)),
-    ("深蓝", (0, 0, 139)),
-    ("浅灰", (220, 220, 220)),
-    ("黑色", (0, 0, 0)),
+    ("深蓝", (0, 51, 153)),
+    ("浅灰", (240, 240, 240)),
+    ("海马体", ("G", (172, 202, 234), (52, 98, 165))),
 )
 
 # --- Design tokens v3.0: light workspace + JD red accent (WCAG AA verified) ---
@@ -114,6 +116,52 @@ def parse_hex(value):
     if len(value) == 3:
         return tuple(int(value[i] * 2, 16) for i in (0, 1, 2))
     raise ValueError("HEX 颜色格式应为 #RRGGBB 或 #RGB")
+
+
+def is_gradient(spec):
+    """判断底色描述是否为渐变（"G", 顶部色, 底部色）。"""
+    return isinstance(spec, tuple) and len(spec) == 3 and spec[0] == "G"
+
+
+def spec_edges(spec):
+    """返回 (顶部色, 底部色)；纯色时两者相同。"""
+    if is_gradient(spec):
+        return tuple(spec[1]), tuple(spec[2])
+    return tuple(spec), tuple(spec)
+
+
+def spec_hex(spec, mid=False):
+    """取底色的代表 HEX；渐变默认取顶部色，mid=True 取中间色。"""
+    top, bottom = spec_edges(spec)
+    if mid:
+        return hex_of(tuple((top[i] + bottom[i]) // 2 for i in range(3)))
+    return hex_of(top)
+
+
+def spec_text(spec):
+    """状态栏展示用文字：纯色给 HEX，渐变给两端的 HEX。"""
+    if is_gradient(spec):
+        top, bottom = spec_edges(spec)
+        return f"{hex_of(top)} → {hex_of(bottom)} 渐变"
+    return hex_of(spec)
+
+
+def make_background(size, spec):
+    """按底色描述生成 RGBA 背景图；渐变沿垂直方向从顶部色过渡到底部色。"""
+    top, bottom = spec_edges(spec)
+    w, h = size
+    if top == bottom:
+        return Image.new("RGBA", size, (top[0], top[1], top[2], 255))
+    column = Image.new("RGB", (1, h))
+    px = column.load()
+    for y in range(h):
+        t = y / max(1, h - 1)
+        px[0, y] = (
+            int(round(top[0] + (bottom[0] - top[0]) * t)),
+            int(round(top[1] + (bottom[1] - top[1]) * t)),
+            int(round(top[2] + (bottom[2] - top[2]) * t)),
+        )
+    return column.resize((w, h), Image.Resampling.BILINEAR).convert("RGBA")
 
 
 def dpi_text(dpi):
@@ -1085,18 +1133,28 @@ class App:
         swatches = tk.Frame(g2, bg=SURFACE)
         swatches.pack(fill="x")
         self.swatch_cells = []
-        for i, (name, rgb) in enumerate(PRESETS):
+        self._swatch_photos = []
+        for i, (name, spec) in enumerate(PRESETS):
             cell = tk.Frame(swatches, bg=SURFACE, highlightthickness=2,
                             highlightbackground=SURFACE, bd=0, cursor="hand2")
             cell.grid(row=0, column=i, padx=(0, 2))
-            chip = tk.Frame(cell, bg=hex_of(rgb), width=30, height=22,
-                            cursor="hand2", highlightthickness=1,
-                            highlightbackground=LINE_STRONG)
+            if is_gradient(spec):
+                thumb = make_background((30, 22), spec).convert("RGB")
+                photo = ImageTk.PhotoImage(thumb)
+                self._swatch_photos.append(photo)
+                chip = tk.Label(cell, image=photo, bd=0, cursor="hand2",
+                                highlightthickness=1,
+                                highlightbackground=LINE_STRONG)
+            else:
+                chip = tk.Frame(cell, bg=hex_of(spec), width=30, height=22,
+                                cursor="hand2", highlightthickness=1,
+                                highlightbackground=LINE_STRONG)
             chip.pack(padx=1, pady=(1, 2))
-            chip.pack_propagate(False)
+            if not is_gradient(spec):
+                chip.pack_propagate(False)
+            hint = f"{name} · {spec_text(spec)}"
             chip.bind("<Button-1>", lambda _e, idx=i: self.on_preset_color(idx))
-            chip.bind("<Enter>", lambda _e, n=name, h=hex_of(rgb):
-                      self.status_var.set(f"{n} · {h}"))
+            chip.bind("<Enter>", lambda _e, t=hint: self.status_var.set(t))
             label = tk.Label(cell, text=name, bg=SURFACE, fg=INK_3,
                              font=FONT_TINY, cursor="hand2")
             label.pack()
@@ -1106,7 +1164,7 @@ class App:
         hrow = tk.Frame(g2, bg=SURFACE)
         hrow.pack(fill="x", pady=(10, 0))
         self.color_preview = tk.Label(
-            hrow, bg=hex_of(PRESETS[self.preset_index][1]), width=3,
+            hrow, bg=spec_hex(PRESETS[self.preset_index][1], mid=True), width=3,
             relief="flat", bd=0, highlightthickness=1,
             highlightbackground=LINE_STRONG)
         self.color_preview.pack(side="left", ipady=3)
@@ -1240,23 +1298,25 @@ class App:
             selected = (not custom and i == self.preset_index)
             cell.configure(highlightbackground=BRAND if selected else SURFACE)
         try:
-            color = hex_of(self._selected_color())
+            color = spec_hex(self._selected_color(), mid=True)
         except Exception:
-            color = hex_of(PRESETS[self.preset_index][1])
+            color = spec_hex(PRESETS[self.preset_index][1], mid=True)
         self.color_preview.configure(bg=color)
 
     def on_preset_color(self, idx):
         self.preset_index = idx
         self.hex_var.set("")
         self._sync_swatches()
-        self.status_var.set(f"底色已设为 {PRESETS[idx][0]} · {hex_of(PRESETS[idx][1])}")
+        self.status_var.set(
+            f"底色已设为 {PRESETS[idx][0]} · {spec_text(PRESETS[idx][1])}")
 
     def on_hex_change(self, _event=None):
         self._sync_swatches()
 
     def pick_color(self):
         chosen = colorchooser.askcolor(
-            title="选择底色", initialcolor=hex_of(self._selected_color()))
+            title="选择底色",
+            initialcolor=spec_hex(self._selected_color()))
         if chosen and chosen[1]:
             self.hex_var.set(chosen[1].upper())
             self._sync_swatches()
@@ -1546,9 +1606,7 @@ class App:
                         raise ValueError("无法读取图片")
                     rgba = matte(bgr)
                     rgba = adjust_matte_depth(rgba, depth)
-                    background = Image.new(
-                        "RGBA", rgba.size, (color[0], color[1], color[2], 255)
-                    )
+                    background = make_background(rgba.size, color)
                     result = Image.alpha_composite(background, rgba).convert("RGB")
                     if result.size != item["size"]:
                         result = result.resize(item["size"], Image.Resampling.LANCZOS)

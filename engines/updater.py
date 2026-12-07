@@ -43,7 +43,7 @@ GITHUB_REPO = "image-batch-bg"
 # —————————————————————————————————————————————————————————
 
 GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
-UA = "ImageBatchUpdater/3.1.1"
+UA = "ImageBatchUpdater/3.1.2"
 
 
 def parse_version(tag):
