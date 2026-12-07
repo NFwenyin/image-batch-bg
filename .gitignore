@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+*.egg
+
+# PyInstaller
+*.spec
+!app.spec
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# 临时 / 输出
+导出/
+selftest_output/
+*.log
+_temp/
+temp_*/
+
+# 系统文件
+Thumbs.db
+desktop.ini
+
+# 模型文件太大（168MB），不在 git 仓库里放
+# Release 时和 exe 一起上传到 GitHub Release 的 Assets
+models/*.onnx
+
+# Git
+.git/
