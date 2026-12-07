@@ -1,0 +1,304 @@
+"""GitHub 自动更新模块。
+
+针对 PyInstaller 打包的单文件 exe：检查版本 → 下载新版 → 生成 bat 脚本
+替换旧文件并自动重启。
+
+用法：
+    from engines.updater import Updater
+    updater = Updater()          # 用默认仓库
+    updater = Updater("owner", "repo")  # 或指定仓库
+
+    # 1. 检查是否有新版本（非阻塞，回调驱动）
+    updater.check(
+        current_version="3.1.0",
+        on_latest=lambda: ...,           # 已是最新
+        on_available=lambda info: ...,    # 有新版本，info={version, body, url}
+        on_error=lambda msg: ...,
+    )
+
+    # 2. 下载并应用更新（非阻塞，回调驱动）
+    updater.download(
+        download_url,
+        on_progress=lambda pct: ...,
+        on_done=lambda bat_path: ...,     # 下载完成，返回 bat 脚本路径
+        on_error=lambda msg: ...,
+    )
+
+注意：本模块只负责后台工作，UI 交互由调用方（主程序）完成。
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+
+# ———————— GitHub 仓库信息（自动更新会从这里读取） ————————
+GITHUB_OWNER = "NFwenyin"
+GITHUB_REPO = "image-batch-bg"
+# —————————————————————————————————————————————————————————
+
+GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
+UA = "ImageBatchUpdater/3.1.1"
+
+
+def parse_version(tag):
+    """把 GitHub tag（如 'v3.1.0'）解析成 (3, 1, 0) 元组用于比较。
+
+    支持 'v3.1.0'、'3.1.0'、'v3.1'、'3.1' 等格式。
+    """
+    s = tag.strip().lstrip("vV").lstrip()
+    parts = []
+    for p in s.replace("-", ".").split("."):
+        # 去掉 alpha/beta/rc 等后缀，只保留数字部分
+        num = ""
+        for ch in p:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        if num:
+            parts.append(int(num))
+        else:
+            parts.append(0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def compare_versions(v1, v2):
+    """返回 1 表示 v1 > v2，-1 表示 v1 < v2，0 表示相等。"""
+    t1 = parse_version(v1) if isinstance(v1, str) else tuple(v1)
+    t2 = parse_version(v2) if isinstance(v2, str) else tuple(v2)
+    if t1 > t2:
+        return 1
+    if t1 < t2:
+        return -1
+    return 0
+
+
+def _http_get_json(url, timeout=15):
+    """GET 请求，返回解析后的 JSON。"""
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                                "Accept": "application/vnd.github.v3+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise RuntimeError("仓库或 Release 不存在")
+        if e.code == 403:
+            raise RuntimeError("GitHub API 限流，请稍后再试")
+        raise RuntimeError(f"HTTP {e.code}: {e.reason}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"网络错误：{e.reason}")
+    except Exception as e:
+        raise RuntimeError(str(e))
+
+
+class Updater:
+    """GitHub Releases 自动更新器。"""
+
+    def __init__(self, owner=None, repo=None):
+        self.owner = owner or GITHUB_OWNER
+        self.repo = repo or GITHUB_REPO
+        self._cancel = False
+
+    # ——————— 版本检查 ———————
+
+    def check(self, current_version, on_latest=None, on_available=None,
+              on_error=None, on_done=None):
+        """后台线程检查更新，回调在主线程外触发（调用方需要自己调度到 UI）。"""
+
+        def _work():
+            try:
+                api_url = GITHUB_API.format(owner=self.owner, repo=self.repo)
+                data = _http_get_json(api_url)
+                tag = data.get("tag_name", "")
+                if not tag:
+                    if on_latest:
+                        on_latest()
+                    return
+
+                cmp = compare_versions(tag, current_version)
+                if cmp <= 0:
+                    if on_latest:
+                        on_latest()
+                    return
+
+                # 找 .exe 资产
+                download_url = None
+                for asset in data.get("assets", []):
+                    name = asset.get("name", "").lower()
+                    if name.endswith(".exe"):
+                        download_url = asset.get("browser_download_url")
+                        break
+
+                info = {
+                    "version": tag,
+                    "body": data.get("body", "").strip(),
+                    "published_at": data.get("published_at", ""),
+                    "download_url": download_url,
+                    "html_url": data.get("html_url", ""),
+                }
+
+                if download_url is None:
+                    if on_error:
+                        on_error(f"新版 {tag} 没有 .exe 附件，请去 GitHub Release 页面手动下载")
+                    return
+
+                if on_available:
+                    on_available(info)
+            except Exception as e:
+                if on_error:
+                    on_error(str(e))
+            finally:
+                if on_done:
+                    on_done()
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    # ——————— 下载 ———————
+
+    def download(self, download_url, on_progress=None, on_done=None,
+                 on_error=None, on_cancel=None):
+        """后台线程下载 exe 并生成替换脚本。"""
+        self._cancel = False
+
+        def _work():
+            try:
+                exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.getcwd()
+                exe_name = os.path.basename(sys.executable) if getattr(sys, "frozen", False) else "app.exe"
+                target_path = os.path.join(exe_dir, exe_name)
+
+                # 下载到临时文件
+                tmp_fd, tmp_path = tempfile.mkstemp(suffix=".exe", prefix="update_")
+                os.close(tmp_fd)
+
+                req = urllib.request.Request(download_url, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    total = resp.headers.get("Content-Length")
+                    total = int(total) if total else 0
+                    downloaded = 0
+                    chunk_size = 64 * 1024  # 64KB
+
+                    with open(tmp_path, "wb") as f:
+                        while True:
+                            if self._cancel:
+                                f.close()
+                                os.remove(tmp_path)
+                                if on_cancel:
+                                    on_cancel()
+                                return
+                            chunk = resp.read(chunk_size)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if on_progress:
+                                pct = int(downloaded * 100 / total) if total > 0 else 0
+                                on_progress(pct)
+
+                if on_progress:
+                    on_progress(100)
+
+                # 生成 bat 脚本：关闭当前程序 → 替换 → 启动 → 自删
+                bat_path = self._make_replacement_bat(tmp_path, target_path)
+                if on_done:
+                    on_done(bat_path)
+
+            except Exception as e:
+                if on_error:
+                    on_error(str(e))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def cancel(self):
+        self._cancel = True
+
+    # ——————— Bat 脚本生成 ———————
+
+    @staticmethod
+    def _make_replacement_bat(tmp_exe, target_exe):
+        """生成一个 .bat 脚本，等待当前 exe 退出后替换并重启。
+
+        Windows 不能覆盖正在运行的 exe，所以经典套路是：
+          bat 脚本 timeout 一下 → 新 exe 覆盖旧 exe → 启动新 exe → 自删
+        """
+        bat_fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="update_")
+        os.close(bat_fd)
+
+        target_dir = os.path.dirname(target_exe)
+        target_name = os.path.basename(target_exe)
+        tmp_name = os.path.basename(tmp_exe)
+
+        # 使用短路径避免空格问题
+        tmp_short = Updater._short_path(tmp_exe)
+        target_short = Updater._short_path(target_exe)
+
+        bat_content = f'''@echo off
+chcp 65001 >nul
+echo 正在更新 {target_name} ...
+echo.
+
+REM 等待当前进程退出，最多 30 秒
+for /L %%i in (1,1,30) do (
+    tasklist /fi "imagename eq {target_name}" | find /i "{target_name}" >nul
+    if errorlevel 1 goto :replace
+    timeout /t 1 /nobreak >nul
+)
+
+:replace
+REM 用 move 替代 copy 保证文件完整性
+move /Y "{tmp_short}" "{target_short}"
+if errorlevel 1 (
+    echo.
+    echo 更新失败：无法写入目标文件
+    echo 请确认程序已完全关闭后重试
+    pause
+) else (
+    echo 更新完成，正在启动...
+    start "" "{target_short}"
+)
+
+REM 删除本 bat 脚本（explorer + del 组合绕过 bat 自删问题）
+start "" cmd /c "timeout /t 1 /nobreak >nul && del /q "%~f0""
+'''
+        with open(bat_path, "w", encoding="gbk") as f:
+            f.write(bat_content)
+
+        return bat_path
+
+    @staticmethod
+    def _short_path(path):
+        """尝试获取 Windows 8.3 短路径；失败则返回原路径。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            get_short = ctypes.windll.kernel32.GetShortPathNameW
+            get_short.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+            get_short.restype = wintypes.DWORD
+            buf = ctypes.create_unicode_buffer(512)
+            result = get_short(path, buf, 512)
+            if result > 0:
+                return buf.value
+        except Exception:
+            pass
+        return path
+
+
+def run_update_bat(bat_path):
+    """启动替换脚本并立即退出当前程序。"""
+    try:
+        if sys.platform == "win32":
+            os.startfile(bat_path)
+        else:
+            subprocess.Popen(["cmd", "/c", bat_path])
+    except Exception:
+        # 启动 bat 失败时尝试直接执行
+        subprocess.Popen([bat_path], shell=True)
+    os._exit(0)
