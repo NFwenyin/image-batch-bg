@@ -36,7 +36,7 @@ from engines.matte_depth import DEFAULT_DEPTH, adjust_matte_depth
 from engines.updater import Updater, run_update_bat, compare_versions
 
 APP_TITLE = "图片批量换底色"
-APP_VERSION = "3.1.2"
+APP_VERSION = "3.1.3"
 APP_SUBTITLE = "批量抠图 · 换底色 · 导出"
 ENGINE_HIVISION = "HivisionIDPhotos · MODNet"
 ENGINE_LIYING = "LiYing · RMBG-1.4"
