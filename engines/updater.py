@@ -44,7 +44,7 @@ GITHUB_REPO = "image-batch-bg"
 # —————————————————————————————————————————————————————————
 
 GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
-UA = "ImageBatchUpdater/3.1.4"
+UA = "ImageBatchUpdater/3.1.5"
 
 
 def parse_version(tag):
@@ -290,25 +290,26 @@ title 图片批量换底色 - 自动更新
 echo 正在更新 {target_name} ...
 echo.
 
-REM 等待当前进程退出，最多 30 秒
-for /L %%i in (1,1,30) do (
-    tasklist /nh 2>nul | find /i "{target_name}" >nul
-    if errorlevel 1 goto :replace
-    timeout /t 1 /nobreak >nul
-)
+REM 不依赖进程名检测（长中文名会被 tasklist 截断），直接重试 move，
+REM 最多 20 次、每次间隔 1 秒，等旧进程彻底释放文件。
+set RETRY=0
 
-:replace
-move /Y "{tmp_short}" "{target_short}"
-if errorlevel 1 (
-    echo.
-    echo 更新失败：无法写入目标文件
-    echo 请确认程序已完全关闭后重试
-    echo.
-    pause
-    start "" "{target_short}"
-    exit /b 1
-)
+:try_move
+move /Y "{tmp_short}" "{target_short}" >nul 2>&1
+if not errorlevel 1 goto :launch
+timeout /t 1 /nobreak >nul
+set /a RETRY+=1
+if %RETRY% lss 20 goto :try_move
 
+echo.
+echo 更新失败：目标文件被占用
+echo 请手动关闭程序后重试，正在启动原版本...
+echo.
+pause
+start "" "{target_short}"
+exit /b 1
+
+:launch
 echo 更新完成，正在启动新版本...
 start "" "{target_short}"
 
