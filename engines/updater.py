@@ -43,7 +43,7 @@ GITHUB_REPO = "image-batch-bg"
 # —————————————————————————————————————————————————————————
 
 GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
-UA = "ImageBatchUpdater/3.1.2"
+UA = "ImageBatchUpdater/3.1.3"
 
 
 def parse_version(tag):
@@ -241,32 +241,35 @@ class Updater:
         target_short = Updater._short_path(target_exe)
 
         bat_content = f'''@echo off
-chcp 65001 >nul
+chcp 936 >nul
+title 图片批量换底色 - 自动更新
 echo 正在更新 {target_name} ...
 echo.
 
 REM 等待当前进程退出，最多 30 秒
 for /L %%i in (1,1,30) do (
-    tasklist /fi "imagename eq {target_name}" | find /i "{target_name}" >nul
+    tasklist /nh 2>nul | find /i "{target_name}" >nul
     if errorlevel 1 goto :replace
     timeout /t 1 /nobreak >nul
 )
 
 :replace
-REM 用 move 替代 copy 保证文件完整性
 move /Y "{tmp_short}" "{target_short}"
 if errorlevel 1 (
     echo.
     echo 更新失败：无法写入目标文件
     echo 请确认程序已完全关闭后重试
+    echo.
     pause
-) else (
-    echo 更新完成，正在启动...
     start "" "{target_short}"
+    exit /b 1
 )
 
-REM 删除本 bat 脚本（explorer + del 组合绕过 bat 自删问题）
-start "" cmd /c "timeout /t 1 /nobreak >nul && del /q "%~f0""
+echo 更新完成，正在启动新版本...
+start "" "{target_short}"
+
+REM bat 自删：先 goto 到文件末尾释放读锁，再删除自身
+(goto) 2>nul & del /f /q "%~f0"
 '''
         with open(bat_path, "w", encoding="gbk") as f:
             f.write(bat_content)
