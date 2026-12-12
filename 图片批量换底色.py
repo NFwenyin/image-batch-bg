@@ -304,8 +304,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(f"{APP_TITLE}  v{APP_VERSION}")
-        self.root.geometry("1280x900+60+40")
-        self.root.minsize(1180, 840)
+        self.root.geometry("1280x920+60+30")
+        self.root.minsize(1180, 820)
         self.root.configure(bg=CANVAS)
 
         self.items = []
@@ -431,12 +431,52 @@ class App:
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
 
+        # 主操作按钮固定在检查器底部，不随内容滚动
+        inspector_actions = tk.Frame(right, bg=CANVAS)
+        inspector_actions.pack(side="bottom", fill="x", pady=(10, 0))
+
+        # 检查器放进可滚动容器：窗口变矮 / 系统缩放放大时，底部
+        # 「导出 → 格式 / 仅导出已处理项」不会被固定高度裁掉。
+        inspector_canvas = tk.Canvas(right, bg=CANVAS, bd=0,
+                                     highlightthickness=0)
+        self.inspector_canvas = inspector_canvas
+        inspector_scroll = ttk.Scrollbar(
+            right, orient="vertical", command=inspector_canvas.yview,
+            style="Vertical.TScrollbar")
+        inspector_canvas.configure(yscrollcommand=inspector_scroll.set)
+        inspector_scroll.pack(side="right", fill="y")
+        inspector_canvas.pack(side="left", fill="both", expand=True)
+        inspector_body = tk.Frame(inspector_canvas, bg=CANVAS)
+        self._inspector_window = inspector_canvas.create_window(
+            (0, 0), window=inspector_body, anchor="nw")
+        inspector_body.bind(
+            "<Configure>",
+            lambda _e: inspector_canvas.configure(
+                scrollregion=inspector_canvas.bbox("all")))
+        inspector_canvas.bind(
+            "<Configure>",
+            lambda e: inspector_canvas.itemconfig(
+                self._inspector_window, width=e.width))
+
+        # Windows 滚轮：仅当指针位于检查器内时滚动，避免影响主舞台缩放。
+        def _on_inspector_wheel(event):
+            x, y = self.root.winfo_pointerxy()
+            rx = inspector_canvas.winfo_rootx()
+            ry = inspector_canvas.winfo_rooty()
+            rw = inspector_canvas.winfo_width()
+            rh = inspector_canvas.winfo_height()
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                inspector_canvas.yview_scroll(
+                    int(-1 * (event.delta / 120)), "units")
+
+        self.root.bind_all("<MouseWheel>", _on_inspector_wheel, add="+")
+
         center = tk.Frame(main, bg=CANVAS)
         center.pack(side="left", fill="both", expand=True, padx=12)
 
         self._build_filmstrip(left)
         self._build_stage(center)
-        self._build_inspector(right)
+        self._build_inspector(inspector_body, inspector_actions)
 
     def _build_appbar(self):
         bar = tk.Frame(self.root, bg=SURFACE, height=APPBAR_H)
@@ -1109,9 +1149,7 @@ class App:
         self._render_stage()
 
     # ---------- 右：检查器 ----------
-    def _build_inspector(self, parent):
-        actions = tk.Frame(parent, bg=CANVAS)
-        actions.pack(side="bottom", fill="x", pady=(10, 0))
+    def _build_inspector(self, parent, actions):
         ttk.Button(actions, text="开始换底色", style="Primary.TButton",
                    command=self.start_process).pack(fill="x")
         self.export_button = ttk.Button(actions, text="导出全部",
@@ -1130,7 +1168,7 @@ class App:
             g1, values=ENGINE_CHOICES, state="readonly",
             font=FONT_UI)
         self.engine_combo.current(0)
-        self.engine_combo.pack(fill="x", pady=(5, 0))
+        self.engine_combo.pack(fill="x", pady=(3, 0))
         self.engine_combo.bind("<<ComboboxSelected>>",
                                lambda _e: self._on_engine_changed())
         # 引擎合规/可用性提示（许可证 + 是否需要下载权重）
@@ -1138,11 +1176,11 @@ class App:
         self.engine_hint = tk.Label(
             g1, textvariable=self.engine_hint_var, bg=SURFACE, fg=INK_3,
             font=FONT_TINY, justify="left", anchor="w", wraplength=RIGHT_W - 36)
-        self.engine_hint.pack(fill="x", pady=(4, 0))
+        self.engine_hint.pack(fill="x", pady=(2, 0))
         self._refresh_engine_hint()
 
         drow = tk.Frame(g1, bg=SURFACE)
-        drow.pack(fill="x", pady=(12, 0))
+        drow.pack(fill="x", pady=(7, 0))
         tk.Label(drow, text="抠图深度", bg=SURFACE, fg=INK,
                  font=FONT_SMALL).pack(side="left")
         self.depth_value_var = tk.StringVar(value=str(DEFAULT_DEPTH))
@@ -1151,7 +1189,7 @@ class App:
 
         self.depth_scale = DepthSlider(g1, value=DEFAULT_DEPTH,
                                        command=self.on_depth_change)
-        self.depth_scale.pack(fill="x", pady=(6, 2))
+        self.depth_scale.pack(fill="x", pady=(4, 2))
         tk.Label(g1, text="50 = 原效果 · 调小留发丝 · 调大收边缘",
                  bg=SURFACE, fg=INK_3, font=FONT_TINY).pack(anchor="w")
 
@@ -1189,7 +1227,7 @@ class App:
             self.swatch_cells.append(cell)
 
         hrow = tk.Frame(g2, bg=SURFACE)
-        hrow.pack(fill="x", pady=(10, 0))
+        hrow.pack(fill="x", pady=(6, 0))
         self.color_preview = tk.Label(
             hrow, bg=spec_hex(PRESETS[self.preset_index][1], mid=True), width=3,
             relief="flat", bd=0, highlightthickness=1,
@@ -1202,25 +1240,29 @@ class App:
         self.hex_entry.bind("<KeyRelease>", self.on_hex_change)
         ttk.Button(hrow, text="取色", width=4, command=self.pick_color).pack(side="left")
         tk.Label(g2, text="输入 HEX 自定义，如 #438EDB", bg=SURFACE, fg=INK_3,
-                 font=FONT_TINY).pack(anchor="w", pady=(6, 0))
+                 font=FONT_TINY).pack(anchor="w", pady=(3, 0))
         self._sync_swatches()
 
         # 3. 导出
         g3 = self._section(box, "导出")
         tk.Label(g3, text="路径", bg=SURFACE, fg=INK_3,
                  font=FONT_SMALL).pack(anchor="w")
+        # 路径单独占一行：完整显示，不再被「浏览 / 打开」挤成一小截
         prow = tk.Frame(g3, bg=SURFACE)
-        prow.pack(fill="x", pady=(5, 0))
+        prow.pack(fill="x", pady=(3, 0))
         self.export_var = tk.StringVar(value=self.export_dir)
-        ttk.Entry(prow, textvariable=self.export_var).pack(
-            side="left", fill="x", expand=True)
-        ttk.Button(prow, text="浏览", width=4,
-                   command=self.choose_export_dir).pack(side="left", padx=(4, 0))
-        ttk.Button(prow, text="打开", width=4,
-                   command=self.open_export_dir).pack(side="left", padx=(4, 0))
+        ttk.Entry(prow, textvariable=self.export_var,
+                  font=FONT_MONO, width=1).pack(fill="x")
+
+        btn_row = tk.Frame(g3, bg=SURFACE)
+        btn_row.pack(fill="x", pady=(3, 0))
+        ttk.Button(btn_row, text="浏览", width=8,
+                   command=self.choose_export_dir).pack(side="left")
+        ttk.Button(btn_row, text="打开", width=8,
+                   command=self.open_export_dir).pack(side="left", padx=(6, 0))
 
         frow = tk.Frame(g3, bg=SURFACE)
-        frow.pack(fill="x", pady=(10, 0))
+        frow.pack(fill="x", pady=(5, 0))
         tk.Label(frow, text="格式", bg=SURFACE, fg=INK,
                  font=FONT_SMALL).pack(side="left")
         self.format_combo = ttk.Combobox(
@@ -1232,7 +1274,7 @@ class App:
 
         # 仅导出已处理项：自定义开关（圆点滑块），右侧实时给出数量
         self.only_row = tk.Frame(g3, bg=SURFACE)
-        self.only_row.pack(fill="x", pady=(10, 0))
+        self.only_row.pack(fill="x", pady=(5, 0))
         self.only_switch = tk.Canvas(self.only_row, width=30, height=17,
                                      bg=SURFACE, highlightthickness=0,
                                      cursor="hand2")
@@ -1248,7 +1290,7 @@ class App:
         self.export_hint = tk.Label(
             g3, text="保持原文件名 / 分辨率 / DPI，同名时询问",
             bg=SURFACE, fg=INK_3, font=FONT_TINY, anchor="w", justify="left")
-        self.export_hint.pack(anchor="w", pady=(6, 0))
+        self.export_hint.pack(anchor="w", pady=(3, 0))
         self._sync_export_hint()
 
     def _paint_switch(self):
@@ -1286,18 +1328,18 @@ class App:
             self.export_hint.configure(
                 text="保持原文件名 / 分辨率 / DPI，同名时询问", fg=INK_3)
 
-    def _section(self, parent, title, pady=(0, 10)):
-        """白色工具面板：标题 + 细分隔线 + 内容区。"""
+    def _section(self, parent, title, pady=(0, 7)):
+        """白色工具面板：标题 + 细分隔线 + 内容区（紧凑间距，避免底部被裁）。"""
         card = tk.Frame(parent, bg=SURFACE, highlightthickness=1,
                         highlightbackground=LINE)
         card.pack(fill="x", pady=pady)
         head = tk.Frame(card, bg=SURFACE)
         head.pack(fill="x")
         tk.Label(head, text=title, bg=SURFACE, fg=INK, font=FONT_GROUP).pack(
-            side="left", padx=(12, 8), pady=(9, 8))
+            side="left", padx=(12, 8), pady=(6, 5))
         tk.Frame(head, bg=LINE, height=1).pack(side="bottom", fill="x")
         body = tk.Frame(card, bg=SURFACE)
-        body.pack(fill="x", padx=12, pady=(9, 11))
+        body.pack(fill="x", padx=12, pady=(6, 7))
         return body
 
     def _current_engine_key(self):
