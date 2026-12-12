@@ -18,8 +18,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 doc = importlib.import_module("图片批量换底色")
 
+if len(sys.argv) < 2:
+    sys.exit("用法: python tools/preview_shot.py <out.png> [mode] [--process 0,2] [--depth 50]")
 OUT = sys.argv[1]
-MODE = sys.argv[2] if len(sys.argv) > 2 else "compare"
+MODE = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "compare"
 PROCESS = []
 if "--process" in sys.argv:
     PROCESS = [int(x) for x in sys.argv[sys.argv.index("--process") + 1].split(",")]
@@ -33,6 +35,10 @@ SAMPLES = [
     os.path.join(os.path.dirname(ROOT), "上游参考源码", name)
     for name in CANDIDATES[0]
 ]
+# 参考目录可能不存在（例如干净检出），只保留真实存在的样本，避免启动时崩溃。
+SAMPLES = [p for p in SAMPLES if os.path.isfile(p)]
+if not SAMPLES:
+    sys.exit("未找到示例图片：请把上游参考源码目录放在项目同级，或跳过本预览工具。")
 
 root = tk.Tk()
 app = doc.App(root)

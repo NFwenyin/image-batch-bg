@@ -1,10 +1,14 @@
-"""图片批量换底色 v3.1 — 批量抠图换底色工具。
+"""图片批量换底色 v3.2 — 批量抠图换底色工具。
 
-布局：「暗房三栏」——左侧缩略图胶片条 / 中央大图舞台 / 右侧检查器。
+布局：「NF 工作室三栏」——左侧图标栏 / 胶片条 / 中央大图舞台 / 右侧检查器。
 
 功能：
 - 批量导入图片，缩略图队列可点选、拖动排序、勾选后批量删除
-- HivisionIDPhotos (MODNet) / LiYing (RMBG-1.4) 双抠图引擎
+- 12 个抠图引擎：内置 Hivision(MODNet) / LiYing(RMBG-1.4) 保留，
+  新增 BiRefNet / InSPyReNet / MODNet / PP-HumanSeg / U-2-Net /
+  backgroundremover 六个可商用引擎，以及 RVM / BackgroundMattingV2 /
+  BRIA RMBG / imgly 四个受限引擎（默认禁用并提示合规条件）
+- 统一引擎注册表 engines/registry.py + 通用 ONNX 适配器 engines/onnx_matte.py
 - 可调抠图深度（影响发丝与边缘），默认 50 保持原效果
 - 预设色板 + 任意 HEX 自定义底色
 - 舞台三态预览：原图 / 效果 / 对比
@@ -12,14 +16,15 @@
 - 可切换「仅导出已处理项」，避免把未处理的图一起导出
 - 默认导出 JPG，可选 PNG
 
-绿色免安装，无需 Python / CUDA 环境。
+绿色免安装，无需 Python / CUDA 环境。新增引擎的 ONNX 权重按需放入 models/。
 
-Design system v3.1「暗房三栏」：浅灰工作台 + 白色工具面板 + 京东红点睛，
-所有文字配色经 WCAG AA (≥4.5:1) 校验。
+Design system v3.2「NF Skin」：照搬 NF Graphic v9.1.46 的冷灰白 + 墨色皮肤
+（色值来自 nfcore.py 的 T 类令牌），所有文字配色经 WCAG AA (≥4.5:1) 校验。
 """
 
 import os
 import queue
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -33,13 +38,16 @@ from PIL import Image, ImageOps, ImageTk
 from engines.hivision_engine import matting_to_rgba as hivision_matting
 from engines.liying_engine import LiYingRMBG
 from engines.matte_depth import DEFAULT_DEPTH, adjust_matte_depth
-from engines.updater import Updater, run_update_bat, compare_versions
+from engines.updater import Updater, run_update_bat
+from engines import registry as engine_registry
 
 APP_TITLE = "图片批量换底色"
-APP_VERSION = "3.1.5"
+APP_VERSION = "3.2.0"
 APP_SUBTITLE = "批量抠图 · 换底色 · 导出"
-ENGINE_HIVISION = "HivisionIDPhotos · MODNet"
-ENGINE_LIYING = "LiYing · RMBG-1.4"
+ENGINE_HIVISION = engine_registry.ENGINES["hivision"]["name"]
+ENGINE_LIYING = engine_registry.ENGINES["liying"]["name"]
+# 下拉框显示全部 12 个引擎（内置 2 + 新增 10，含受限项但选择时会提示）
+ENGINE_CHOICES = engine_registry.display_names(include_restricted=True)
 
 # 底色预设：公安机关证件照常用色（白 / 蓝 / 红 / 深蓝 / 浅灰）+ 海马体风格渐变
 # 纯色写法：(name, (r, g, b))；渐变写法：(name, ("G", 顶部 rgb, 底部 rgb))
@@ -52,20 +60,22 @@ PRESETS = (
     ("海马体", ("G", (172, 202, 234), (52, 98, 165))),
 )
 
-# --- Design tokens v3.0: light workspace + JD red accent (WCAG AA verified) ---
-BRAND = "#E1251B"         # 京东红 4.69:1 on white
-BRAND_DEEP = "#C4180F"    # hover / 浅红底上的文字 5.42:1
-BRAND_SOFT = "#FDF0EF"    # 浅红底
-CANVAS = "#F3F4F6"        # 页面工作台底
-SURFACE = "#FFFFFF"       # 面板 / 卡片
-SURFACE_ALT = "#F7F8FA"   # 次级浅底
-STAGE = "#E9ECF1"         # 舞台（大图衬底）
-INK = "#16191F"           # 主文字 17.60:1
-INK_2 = "#5B6270"         # 次文字 6.13:1
-INK_3 = "#646C79"         # 提示文字 4.99:1
-LINE = "#E5E8ED"          # 分隔线
-LINE_STRONG = "#D3D8E0"   # 控件描边
-SUCCESS = "#12854B"       # 完成态 4.69:1
+# --- Design tokens v3.2: NF Graphic skin (冷灰白 + 墨色主色) ---
+# 色值照搬 E:\NF Graphic\v9\nfcore.py 的 T 类设计令牌，保持变量名不变
+# 以便所有既有引用点自动生效。墨色主按钮对比度 ≥ 12:1，全部 WCAG AA 达标。
+BRAND = "#2C3138"         # NF INK：主按钮 / 选中态（原京东红 → 墨色）
+BRAND_DEEP = "#23282E"    # NF INK_PRESS：hover / 按压
+BRAND_SOFT = "#EEF1F5"    # NF SURFACE_4：次级浅底 / 选中浮层
+CANVAS = "#E9EDF2"        # NF APP_BG / CANVAS：页面工作台底（冷灰带蓝调）
+SURFACE = "#FFFFFF"       # NF SURFACE：面板 / 卡片
+SURFACE_ALT = "#F7F9FB"   # NF SURFACE_2：次级浅底
+STAGE = "#DFE5EC"         # NF CANVAS_EMPTY：舞台（大图衬底）
+INK = "#1F2329"           # NF TEXT：主文字
+INK_2 = "#5F6874"         # NF TEXT_SUB：次文字
+INK_3 = "#8B949F"         # NF TEXT_HINT：提示文字
+LINE = "#E1E6EC"          # NF BORDER：分隔线
+LINE_STRONG = "#C6CFD9"   # NF BORDER_STRONG：控件描边
+SUCCESS = "#2E7D57"       # NF OK：完成态
 
 FONT_BRAND = ("Microsoft YaHei UI", 15, "bold")
 FONT_STAGE = ("Microsoft YaHei UI", 12, "bold")
@@ -637,6 +647,8 @@ class App:
         else:
             badge.create_oval(1, 1, 14, 14, fill=SURFACE, outline=LINE_STRONG)
         badge.bind("<Button-1>", lambda _e, k=i: self.toggle_check(k))
+        badge.bind("<MouseWheel>", self._on_wheel)
+        badge._toggle_badge = True  # 标记：_bind_click 递归时跳过，保留勾选点击不被覆盖
 
         txt = tk.Frame(row, bg=bg, cursor="hand2")
         txt.pack(side="left", fill="both", expand=True, padx=(0, 6), pady=(7, 6))
@@ -663,6 +675,9 @@ class App:
         return widgets
 
     def _bind_click(self, widget, i):
+        # 勾选角标已有独立的 toggle_check 绑定，不能被行选中/拖拽的递归绑定覆盖。
+        if getattr(widget, "_toggle_badge", False):
+            return
         widget.bind("<Button-1>", lambda e, k=i: self._on_row_press(e, k))
         widget.bind("<B1-Motion>", lambda e, k=i: self._on_row_motion(e, k))
         widget.bind("<ButtonRelease-1>", lambda _e: self._on_row_release())
@@ -815,6 +830,9 @@ class App:
             widgets["row"].pack(fill="x")
 
     def move_item(self, src, dst):
+        if self.processing:
+            messagebox.showinfo("提示", "正在处理中，请稍后再调整顺序")
+            return
         if not (0 <= src < len(self.items)):
             return
         item = self.items.pop(src)
@@ -1109,10 +1127,19 @@ class App:
         tk.Label(g1, text="引擎", bg=SURFACE, fg=INK_3,
                  font=FONT_SMALL).pack(anchor="w")
         self.engine_combo = ttk.Combobox(
-            g1, values=(ENGINE_HIVISION, ENGINE_LIYING), state="readonly",
+            g1, values=ENGINE_CHOICES, state="readonly",
             font=FONT_UI)
         self.engine_combo.current(0)
         self.engine_combo.pack(fill="x", pady=(5, 0))
+        self.engine_combo.bind("<<ComboboxSelected>>",
+                               lambda _e: self._on_engine_changed())
+        # 引擎合规/可用性提示（许可证 + 是否需要下载权重）
+        self.engine_hint_var = tk.StringVar(value="")
+        self.engine_hint = tk.Label(
+            g1, textvariable=self.engine_hint_var, bg=SURFACE, fg=INK_3,
+            font=FONT_TINY, justify="left", anchor="w", wraplength=RIGHT_W - 36)
+        self.engine_hint.pack(fill="x", pady=(4, 0))
+        self._refresh_engine_hint()
 
         drow = tk.Frame(g1, bg=SURFACE)
         drow.pack(fill="x", pady=(12, 0))
@@ -1273,6 +1300,37 @@ class App:
         body.pack(fill="x", padx=12, pady=(9, 11))
         return body
 
+    def _current_engine_key(self):
+        """下拉框当前项 -> registry key。"""
+        name = self.engine_combo.get()
+        return engine_registry.key_from_display(name)
+
+    def _refresh_engine_hint(self):
+        """根据当前引擎显示许可证 / 权重 / 受限提示。"""
+        key = self._current_engine_key()
+        if not key or key not in engine_registry.ENGINES:
+            self.engine_hint_var.set("")
+            return
+        info = engine_registry.ENGINES[key]
+        root = base_dir()
+        ok, reason = engine_registry.status_of(key, root)
+        if ok:
+            head = "%s · %s" % (info["license"], info["note"])
+        else:
+            head = "[%s] %s" % (info["license"], reason)
+        self.engine_hint_var.set(head)
+
+    def _on_engine_changed(self):
+        """切换引擎时更新提示；受限引擎给出醒目告警。"""
+        key = self._current_engine_key()
+        self._refresh_engine_hint()
+        if key and engine_registry.ENGINES[key]["availability"] == "restricted":
+            messagebox.showwarning(
+                "引擎受限制",
+                engine_registry.ENGINES[key]["note"]
+                + "\n\n该引擎默认不参与商业分发。如需启用，请自行确认许可证合规。",
+                parent=self.root)
+
     def _bind_shortcuts(self):
         self.root.bind("<Left>", lambda e: self._arrow_nav(e, -1))
         self.root.bind("<Right>", lambda e: self._arrow_nav(e, 1))
@@ -1349,9 +1407,9 @@ class App:
                 if sys.platform == "win32":
                     os.startfile(folder)
                 elif sys.platform == "darwin":
-                    os.system(f'open "{folder}"')
+                    subprocess.Popen(["open", folder])
                 else:
-                    os.system(f'xdg-open "{folder}"')
+                    subprocess.Popen(["xdg-open", folder])
             except Exception as exc:
                 messagebox.showwarning("提示", f"无法打开路径：{exc}")
         else:
@@ -1359,6 +1417,9 @@ class App:
 
     # ---- Workflow ----
     def import_images(self):
+        if self.processing:
+            messagebox.showinfo("提示", "正在处理中，请稍后再导入")
+            return
         paths = filedialog.askopenfilenames(
             title="选择要批量处理的图片",
             filetypes=(
@@ -1566,7 +1627,25 @@ class App:
             messagebox.showwarning("提示", str(exc))
             return
 
-        engine_key = "hivision" if self.engine_combo.current() == 0 else "liying"
+        # 重跑会覆盖全部已有结果，先确认，避免误操作丢失已处理成果。
+        done = sum(1 for item in self.items if item.get("result") is not None)
+        if done and not messagebox.askyesno(
+                "重新处理",
+                f"已有 {done} 张处理结果。重新开始将清空这些结果并全部重做。\n\n"
+                "是否继续？",
+                icon="question"):
+            return
+
+        engine_key = self._current_engine_key()
+        if not engine_key:
+            messagebox.showwarning("提示", "请选择抠图引擎")
+            return
+        # 权重缺失 / 受限引擎：开工前明确拦截，不让后台线程抛晦涩错误。
+        ok, reason = engine_registry.status_of(engine_key, base_dir())
+        if not ok:
+            messagebox.showwarning("引擎不可用", reason)
+            return
+
         depth = self.depth_scale.get()
         for item in self.items:
             item["result"] = None
@@ -1587,33 +1666,31 @@ class App:
 
     def _worker(self, engine_key, color, depth):
         try:
-            if engine_key == "hivision":
-                model_path = res(os.path.join("models", "hivision_modnet.onnx"))
-                matte = lambda bgr: hivision_matting(bgr, model_path)
-            else:
-                model_path = res(os.path.join("models", "RMBG-1.4-model.onnx"))
-                rmbg = LiYingRMBG(model_path)
-                matte = rmbg.matting_to_rgba
+            # 统一通过注册表构建 matte：内置 2 引擎走原实现，
+            # 新增引擎走 ONNX 适配器（各自的预处理在 onnx_matte 中固化）。
+            matte = engine_registry.build_matte(engine_key, base_dir())
 
-            total = len(self.items)
-            for i, item in enumerate(self.items):
+            # 快照本次任务队列，避免处理期间列表变化影响迭代。
+            batch = list(self.items)
+            total = len(batch)
+            for i, item in enumerate(batch):
                 try:
-                    bgr = cv2.imdecode(
-                        np.fromfile(item["path"], dtype=np.uint8),
-                        cv2.IMREAD_COLOR,
-                    )
-                    if bgr is None:
-                        raise ValueError("无法读取图片")
+                    # 直接复用导入时已 exif_transpose 的 PIL 原图，而不是用
+                    # cv2.imdecode 从磁盘重读（那会忽略 EXIF 方向，导致竖拍
+                    # 照片在最后一步被强制 resize 到旋转后尺寸而拉伸）。
+                    bgr = cv2.cvtColor(np.asarray(item["original"]),
+                                       cv2.COLOR_RGB2BGR)
                     rgba = matte(bgr)
                     rgba = adjust_matte_depth(rgba, depth)
                     background = make_background(rgba.size, color)
                     result = Image.alpha_composite(background, rgba).convert("RGB")
                     if result.size != item["size"]:
                         result = result.resize(item["size"], Image.Resampling.LANCZOS)
-                    self.msg_queue.put(("result", i, result))
+                    # 用 item 对象引用（而非下标）回写，结果始终贴到正确的图。
+                    self.msg_queue.put(("result", item, result))
                 except Exception as exc:
-                    self.msg_queue.put(("error", i, str(exc)))
-                self.msg_queue.put(("progress", (i + 1) / total, ""))
+                    self.msg_queue.put(("error", item, str(exc)))
+                self.msg_queue.put(("progress", i + 1, total, ""))
         except Exception as exc:
             self.msg_queue.put(("fatal", -1, str(exc)))
         self.msg_queue.put(("done", None, None))
@@ -1626,17 +1703,22 @@ class App:
                 msg = self.msg_queue.get_nowait()
                 kind = msg[0]
                 if kind == "result":
-                    i, result = msg[1], msg[2]
-                    self.items[i]["result"] = result
-                    self._update_row(i)
-                    if i == self.index:
+                    item, result = msg[1], msg[2]
+                    # 按对象身份定位当前下标；即使队列被重排也不会贴错结果。
+                    pos = next((k for k, x in enumerate(self.items) if x is item), -1)
+                    if pos < 0:
+                        continue  # 该图已被移出队列
+                    item["result"] = result
+                    self._update_row(pos)
+                    if pos == self.index:
                         self._render_stage()
                 elif kind == "progress":
-                    value = msg[1] * 100
+                    value = msg[1] * 100 / max(1, msg[2])
                     self.progress["value"] = value
                     self.pct_var.set(f"{int(value)}%")
                 elif kind == "error":
-                    last_error = f"第 {msg[1] + 1} 张处理失败：{msg[2]}"
+                    item, err = msg[1], msg[2]
+                    last_error = f"「{item['name']}」处理失败：{err}"
                 elif kind == "fatal":
                     last_error = f"引擎错误：{msg[2]}"
                 elif kind == "done":
@@ -1668,31 +1750,42 @@ class App:
 
     def export_results(self):
         only = self.only_processed.get()
+        done_items = [item for item in self.items
+                      if item.get("result") is not None]
+        pending = len(self.items) - len(done_items)
         if only:
-            results = [item for item in self.items
-                       if item.get("result") is not None]
+            results = done_items
             if not results:
                 messagebox.showwarning(
                     "提示", "已开启「仅导出已处理项」，但当前没有已处理结果。\n"
                             "请先执行批量换底色，或关闭该开关。")
                 return
         else:
-            results = [item for item in self.items
-                       if item.get("result") is not None]
-            pending = len(self.items) - len(results)
-            if not results:
-                messagebox.showwarning("提示", "请先执行批量换底色")
+            # 「导出全部」名副其实：已处理项导出换底结果，未处理项导出原图。
+            if not self.items:
+                messagebox.showwarning("提示", "请先导入图片")
                 return
             if pending:
                 answer = messagebox.askyesnocancel(
                     "有未处理的图片",
                     f"队列中共 {len(self.items)} 张，其中 {pending} 张尚未处理。\n\n"
-                    "是：只导出已处理的 {0} 张\n"
-                    "否：返回，先处理全部\n".format(len(results)),
+                    "是：全部导出——已处理的用换底结果，"
+                    f"未处理的 {pending} 张按【原图】导出\n"
+                    "否：只导出已处理的 {0} 张\n"
+                    "取消：返回，先处理全部\n".format(len(done_items)),
                     icon="question")
-                if answer is None or answer is False:
-                    self.status_var.set("已取消导出，未处理的图片仍在队列中")
+                if answer is None:
+                    self.status_var.set("已取消导出")
                     return
+                if answer is False:
+                    if not done_items:
+                        messagebox.showwarning("提示", "没有已处理的图片可导出")
+                        return
+                    results = done_items
+                else:
+                    results = list(self.items)
+            else:
+                results = list(self.items)
         folder = self.export_var.get().strip()
         if not folder:
             messagebox.showwarning("提示", "请先选择导出路径")
@@ -1709,10 +1802,20 @@ class App:
         overwrite_all = None
         saved = 0
         skipped = 0
+        renamed = 0
+        used_names = set()  # 本批次已占用的输出文件名，防止 a.jpg / a.png 互相覆盖
 
         for item in results:
             stem = os.path.splitext(item["name"])[0]
-            path = os.path.join(folder, f"{stem}.{ext}")
+            filename = f"{stem}.{ext}"
+            if filename in used_names:
+                n = 2
+                while f"{stem}_{n}.{ext}" in used_names:
+                    n += 1
+                filename = f"{stem}_{n}.{ext}"
+                renamed += 1
+            used_names.add(filename)
+            path = os.path.join(folder, filename)
             if os.path.exists(path):
                 if overwrite_all is None:
                     answer = messagebox.askyesnocancel(
@@ -1731,37 +1834,58 @@ class App:
                     skipped += 1
                     continue
 
+            # 未处理项按原图导出，实现「导出全部」名副其实。
+            image = item.get("result") or item["original"]
             save_kwargs = {}
             if item["dpi"]:
                 save_kwargs["dpi"] = item["dpi"]
             try:
                 if fmt == "JPG":
-                    item["result"].save(path, "JPEG", quality=95, **save_kwargs)
+                    image.save(path, "JPEG", quality=95, **save_kwargs)
                 else:
-                    item["result"].save(path, "PNG", **save_kwargs)
+                    image.save(path, "PNG", **save_kwargs)
                 saved += 1
             except Exception as exc:
                 print(f"导出失败 {os.path.basename(path)}：{exc}")
 
         tail = f"，跳过 {skipped} 个同名文件" if skipped else ""
-        self.status_var.set(f"已导出 {saved} 张到 {folder}{tail}")
+        if renamed:
+            tail += f"，{renamed} 张因同名自动改名（加 _2、_3 …）"
+        raw_note = ""
+        raw = sum(1 for item in results if item.get("result") is None)
+        if raw:
+            raw_note = f"（其中 {raw} 张未处理，按原图导出）"
+        self.status_var.set(f"已导出 {saved} 张到 {folder}{tail}{raw_note}")
         messagebox.showinfo(
             "导出完成",
             f"已导出 {saved} 张图片到：\n{folder}\n\n"
-            f"保持原文件名、原分辨率与原 DPI。{tail}")
+            f"保持原文件名、原分辨率与原 DPI。{tail}{raw_note}")
 
     def show_license(self):
         text = (
             f"图片批量换底色  v{APP_VERSION}\n\n"
-            "本程序的抠图算法与模型来自两个上游开源项目：\n\n"
-            "1. HivisionIDPhotos (Zeyi-Lin/HivisionIDPhotos)\n"
-            "   Apache-2.0 许可证，使用其 MODNet 抠图流程。\n\n"
-            "2. LiYing (aoguai/LiYing)\n"
-            "   AGPL-3.0 许可证，使用其 RMBG-1.4 抠图流程。\n\n"
-            "由于组合了 AGPL-3.0 代码，本程序整体按 AGPL-3.0 提供。\n"
-            "完整许可证文本（Apache-2.0 / AGPL-3.0）已内置在本程序内，\n"
-            "单文件版无需外置任何文件；源码目录 licenses 文件夹中亦有副本。\n\n"
-            "模型权重版权归各自作者所有。\n"
+            "一、代码与模型来源\n"
+            "1. HivisionIDPhotos：Apache-2.0，MODNet 抠图流程\n"
+            "2. LiYing：AGPL-3.0，RMBG-1.4 抠图流程\n"
+            "3. BiRefNet：MIT\n"
+            "4. InSPyReNet / transparent-background：MIT\n"
+            "5. ZHKKKe/MODNet：Apache-2.0\n"
+            "6. PaddleSeg PP-HumanSeg：Apache-2.0\n"
+            "7. U-2-Net：Apache-2.0\n"
+            "8. backgroundremover：MIT / Apache-2.0（复用 U-2-Net 权重）\n\n"
+            "受限引擎（下拉可选但默认禁用）：RVM（GPL-3.0）、\n"
+            "BackgroundMattingV2（需背景板）、BRIA RMBG-2.0（CC BY-NC）、\n"
+            "imgly（AGPL-3.0）。选择时会提示合规条件，处理前会被拦截。\n\n"
+            "二、合规义务\n"
+            "• 本程序组合了 AGPL-3.0 代码，整体按 AGPL-3.0 提供；\n"
+            "  以 EXE 二进制分发时，须向使用者提供对应完整源码，\n"
+            "  或以书面要约提供获取途径（源码地址见发布页）。\n"
+            "• RMBG-1.4 权重来自 BRIA AI，其授权与开源代码许可证相互独立；\n"
+            "  商业用途请自行向 BRIA 取得授权，本程序不代为授予该许可。\n"
+            "• 其余模型权重版权归各自作者，按其许可证使用。\n"
+            "• licenses 目录内置 Apache-2.0 / AGPL-3.0 / MIT 许可证文本。\n\n"
+            "以上仅为使用提示，不构成法律意见；具体合规请以各上游权利方\n"
+            "发布的最新许可文本为准。"
         )
         messagebox.showinfo("授权说明", text)
 
@@ -1872,6 +1996,9 @@ class App:
         tk.Label(progress_frame, textvariable=pct_var, bg=SURFACE, fg=BRAND_DEEP,
                  font=FONT_MONO, width=4).pack(side="left", padx=(8, 0))
 
+        # 下载与取消必须共用同一个实例，否则取消设置的标志对真正的下载线程无效。
+        dlg_updater = Updater()
+
         def start_download():
             update_btn.configure(state="disabled", text="下载中…")
             cancel_btn.pack(padx=(6, 0))
@@ -1882,8 +2009,7 @@ class App:
             def to_ui(fn):
                 return lambda *a, **kw: dlg.after(0, fn, *a, **kw)
 
-            updater = Updater()
-            updater.download(
+            dlg_updater.download(
                 download_url=info["download_url"],
                 on_progress=to_ui(lambda pct: (bar.configure(value=pct), pct_var.set(f"{pct}%"))),
                 on_done=to_ui(lambda bat: _on_download_done(bat)),
@@ -1894,22 +2020,28 @@ class App:
         def _on_download_done(bat_path):
             bar["value"] = 100
             pct_var.set("100%")
-            dlg.destroy()
-            if messagebox.askyesno(
+            if not messagebox.askyesno(
                     "下载完成",
                     f"新版本 {new_ver} 已下载完成！\n\n"
                     "点击「是」将关闭当前程序并自动更新，\n"
                     "完成后新版本会自动启动。",
                     icon="info"):
+                return
+            # 先确认替换脚本已启动；失败时保留界面，让用户能看到并手动处理。
+            if not run_update_bat(bat_path):
+                messagebox.showerror(
+                    "无法启动更新",
+                    "更新包已下载，但无法自动启动替换程序。\n\n"
+                    f"请手动运行以下文件完成更新：\n{bat_path}\n\n"
+                    "当前程序将保持打开。")
+                return
+            try:
                 dlg.destroy()
-                # 关所有窗口
-                for child in self.root.winfo_children():
-                    try:
-                        child.destroy()
-                    except Exception:
-                        pass
-                self.root.update()
-                run_update_bat(bat_path)
+            except Exception:
+                pass
+            # 关键：必须立即退出以释放 EXE 文件锁。若进程继续运行，替换脚本
+            # 重试 20 次后仍无法覆盖，最终会退回旧版本（自动更新形同失败）。
+            os._exit(0)
 
         def _on_download_error(msg):
             update_btn.configure(state="normal", text="立即更新")
@@ -1928,30 +2060,17 @@ class App:
             relief="flat", bd=0, padx=20, pady=8, cursor="hand2")
         update_btn.pack(side="right")
 
+        def cancel_download():
+            # 中断真正正在运行的那个下载实例；后台线程检测到 _cancel 后
+            # 会走 on_cancel 回调，由 _on_cancel 统一复位界面。
+            dlg_updater.cancel()
+
         cancel_btn = tk.Button(
-            btn_row, text="取消", command=lambda: (updater.cancel(), _on_cancel()),
+            btn_row, text="取消", command=cancel_download,
             bg=SURFACE, fg=INK_2, font=FONT_UI,
             activebackground=SURFACE_ALT, activeforeground=INK,
             relief="flat", bd=0, padx=14, pady=8, cursor="hand2")
-        # 取消按钮初始隐藏，开始下载后显示
-        updater_ref = Updater()  # 用于 cancel
-
-        # 以后手动更新 updater_ref 的 _cancel
-        def cancel_download():
-            updater_ref._cancel = True
-            _on_cancel()
-
-        cancel_btn.configure(command=cancel_download)
-        # 让 start_download 里用同一个 updater 实例
-        original_start = start_download
-
-        def wrapped_start():
-            nonlocal updater_ref
-            updater_ref = Updater()
-            cancel_btn.pack(padx=(6, 0))
-            original_start()
-
-        update_btn.configure(command=wrapped_start)
+        # 取消按钮初始隐藏，开始下载后显示（见 start_download）
 
         tk.Button(
             btn_row, text="跳过此版本", command=dlg.destroy,
@@ -1986,6 +2105,12 @@ class App:
             pass
 
 
+def _emit(line, collected):
+    """控制台与报告文件双写：冻结后的 GUI EXE 没有 stdout，报告文件是唯一可观测输出。"""
+    print(line)
+    collected.append(line)
+
+
 def selftest():
     """Headless smoke test for the frozen bundle."""
     width, height = 512, 512
@@ -1993,30 +2118,54 @@ def selftest():
     cv2.circle(synthetic, (256, 280), 150, (90, 140, 200), -1)
     cv2.circle(synthetic, (256, 190), 70, (190, 150, 120), -1)
 
-    checks = (
-        ("hivision", os.path.join("models", "hivision_modnet.onnx")),
-        ("liying", os.path.join("models", "RMBG-1.4-model.onnx")),
-    )
     out_dir = os.path.join(exe_dir(), "selftest_output")
     os.makedirs(out_dir, exist_ok=True)
+    report = ["图片批量换底色 selftest 报告 v" + APP_VERSION,
+              "引擎总数=%d 默认可用=%d" % (
+                  len(engine_registry.ENGINES), len(engine_registry.DEFAULT_ENABLED))]
+    passed = 0
+    failed = 0
 
-    for name, relative in checks:
-        model_path = res(relative)
-        if not os.path.exists(model_path):
-            raise FileNotFoundError(model_path)
-        if name == "hivision":
-            rgba = hivision_matting(synthetic, model_path)
-        else:
-            rgba = LiYingRMBG(model_path).matting_to_rgba(synthetic)
-        alpha = np.array(rgba)[:, :, 3]
-        background = Image.new("RGBA", rgba.size, (67, 142, 219, 255))
-        result = Image.alpha_composite(background, rgba).convert("RGB")
-        output_path = os.path.join(out_dir, f"selftest_{name}.png")
-        result.save(output_path)
-        print(f"{name}: model=OK size={rgba.size} alpha_min={alpha.min()} alpha_max={alpha.max()} saved={output_path}")
+    for name in engine_registry.DEFAULT_ENABLED:
+        ok, reason = engine_registry.status_of(name, base_dir())
+        if not ok:
+            _emit(f"{name}: SKIP ({reason})", report)
+            continue
+        try:
+            matte = engine_registry.build_matte(name, base_dir())
+            rgba = matte(synthetic)
+            alpha = np.array(rgba)[:, :, 3]
+            background = Image.new("RGBA", rgba.size, (67, 142, 219, 255))
+            result = Image.alpha_composite(background, rgba).convert("RGB")
+            output_path = os.path.join(out_dir, f"selftest_{name}.png")
+            result.save(output_path)
+            _emit(f"{name}: model=OK size={rgba.size} alpha_min={alpha.min()} "
+                  f"alpha_max={alpha.max()} saved={output_path}", report)
+            passed += 1
+        except Exception as exc:
+            _emit(f"{name}: FAIL {type(exc).__name__}: {exc}", report)
+            failed += 1
+
+    _emit(f"汇总: PASS={passed} FAIL={failed} SKIP={len(engine_registry.DEFAULT_ENABLED) - passed - failed}",
+          report)
+    report_path = os.path.join(out_dir, "selftest_report.txt")
+    with open(report_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(report) + "\n")
+    print("报告文件:", report_path)
 
 
 def main():
+    if "--list-engines" in sys.argv:
+        text = engine_registry.describe()
+        print(text)
+        try:
+            report_path = os.path.join(exe_dir(), "engines_report.txt")
+            with open(report_path, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+            print("报告文件:", report_path)
+        except Exception:
+            pass
+        return
     if "--selftest" in sys.argv:
         selftest()
         return

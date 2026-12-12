@@ -41,6 +41,7 @@ models/*.onnx
 
 # 生成的信息表
 *.xlsx
+engines_report.txt
 
 # Git
 .git/

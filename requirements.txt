@@ -1,0 +1,12 @@
+# 图片批量换底色 v3.2.0 运行/打包依赖（12 引擎 + NF Skin）
+# 安装: pip install -r requirements.txt
+# 说明: tkinter 为标准库，通常随 Python 安装，无需在此声明。
+# 版本采用下限约束；如需完全锁定，请在验证过的环境中生成 requirements.lock。
+
+numpy>=1.24
+opencv-python-headless>=4.8
+Pillow>=9.1          # 代码使用 Image.Resampling（Pillow>=9.1）
+onnxruntime>=1.15
+
+# 打包（可选，仅生成 EXE 时需要）：
+# pyinstaller>=6.0

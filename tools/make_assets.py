@@ -1,6 +1,6 @@
 """生成界面图形资产：应用图标（ICO/PNG）、顶栏 Logo、空状态插画。
 
-设计语言与 v2.0 设计系统一致：京东红 #E1251B 主色、纯白卡面、8pt 栅格。
+设计语言与 v3.2「NF Skin」一致：墨色 #2C3138 主色、纯白卡面、8pt 栅格。
 全部用 PIL 以 4x 超采样绘制后降采样，保证 16~256px 各尺寸边缘干净。
 """
 
@@ -12,10 +12,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.abspath(os.path.join(HERE, "..", "assets"))
 os.makedirs(ASSETS, exist_ok=True)
 
-# --- Design tokens ---
-RED = (225, 37, 27)
-RED_TOP = (231, 56, 44)     # 渐变亮端
-RED_BOT = (196, 22, 35)     # 渐变暗端
+# --- Design tokens（照搬 NF Graphic nfcore.py 的 T 类）---
+RED = (44, 49, 56)          # #2C3138 NF INK：主色
+RED_TOP = (52, 58, 66)      # #343A42 渐变亮端
+RED_BOT = (35, 40, 46)      # #23282E 渐变暗端
 WHITE = (255, 255, 255)
 
 ICO_SIZES = (256, 128, 64, 48, 32, 24, 16)
@@ -120,7 +120,7 @@ def build_empty_state(scale=2):
         fill=fill_soft,
     )
 
-    # 三个底色点：白 / 蓝 / 红
+    # 三个底色点：白 / 蓝 / 墨
     cy = px(166)
     for i, (cx, colour, outline) in enumerate(
         [(px(148), (255, 255, 255), glyph), (px(180), (67, 142, 219), None),

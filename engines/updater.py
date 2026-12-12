@@ -44,37 +44,53 @@ GITHUB_REPO = "image-batch-bg"
 # —————————————————————————————————————————————————————————
 
 GITHUB_API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
-UA = "ImageBatchUpdater/3.1.5"
+UA = "ImageBatchUpdater/3.2.0"
 
 
 def parse_version(tag):
-    """把 GitHub tag（如 'v3.1.0'）解析成 (3, 1, 0) 元组用于比较。
+    """把 GitHub tag 解析成可比较的元组，用于版本先后判断。
 
-    支持 'v3.1.0'、'3.1.0'、'v3.1'、'3.1' 等格式。
+    支持 'v3.1.0'、'3.1' 等格式；对预发布版（alpha/beta/rc/dev 等）
+    显式降权，确保 v3.1.5-beta.1 < v3.1.5 < v3.1.6。
+
+    返回 (major, minor, patch, stage, serial)：
+      stage = 1 表示正式版，0 表示预发布；serial 为预发布序号。
     """
-    s = tag.strip().lstrip("vV").lstrip()
-    parts = []
-    for p in s.replace("-", ".").split("."):
-        # 去掉 alpha/beta/rc 等后缀，只保留数字部分
+    import re
+    s = str(tag).strip().lstrip("vV").strip()
+    # 分离预发布段：3.1.5-beta.1 / 3.1.5rc2 / 3.1.0-alpha
+    stage, serial = 1, 0
+    m = re.search(r"[-.]?(alpha|a|beta|b|rc|dev|pre)[-.]?(\d*)", s, re.I)
+    if m:
+        stage = 0
+        serial = int(m.group(2)) if m.group(2).isdigit() else 0
+        s = s[:m.start()]
+
+    nums = []
+    for p in s.strip(".-").split("."):
         num = ""
         for ch in p:
             if ch.isdigit():
                 num += ch
             else:
                 break
-        if num:
-            parts.append(int(num))
-        else:
-            parts.append(0)
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts[:3])
+        nums.append(int(num) if num else 0)
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2], stage, serial)
 
 
 def compare_versions(v1, v2):
     """返回 1 表示 v1 > v2，-1 表示 v1 < v2，0 表示相等。"""
-    t1 = parse_version(v1) if isinstance(v1, str) else tuple(v1)
-    t2 = parse_version(v2) if isinstance(v2, str) else tuple(v2)
+    def _norm(v):
+        if isinstance(v, str):
+            return parse_version(v)
+        t = list(v)
+        while len(t) < 5:
+            # 旧式 tuple 缺字段时，缺失的 stage 补 1（按正式版对待）
+            t.append(1 if len(t) == 3 else 0)
+        return tuple(t[:5])
+    t1, t2 = _norm(v1), _norm(v2)
     if t1 > t2:
         return 1
     if t1 < t2:
@@ -89,7 +105,7 @@ class _Cancelled(Exception):
 def dir_is_writable(path):
     """检测目录是否可写，提前发现 Program Files 等无权限场景。"""
     try:
-        probe = os.path.join(path, f".trae_write_test_{os.getpid()}")
+        probe = os.path.join(path, f".update_write_test_{os.getpid()}")
         with open(probe, "wb") as f:
             f.write(b"x")
         os.remove(probe)
@@ -340,11 +356,13 @@ REM bat 自删：先 goto 到文件末尾释放读锁，再删除自身
 
 
 def run_update_bat(bat_path):
-    """以脱离当前进程的方式启动替换脚本，然后立即退出当前程序。
+    """以脱离当前进程的方式启动替换脚本。
 
-    关键点：主进程 os._exit(0) 后，若替换脚本没有真正脱离，可能来不及执行
-    或被连带结束。这里用 DETACHED_PROCESS + `cmd /c start` 让脚本成为独立进程，
-    确保「等待退出 → 覆盖 → 重启」一定被执行。
+    关键点：主进程退出后，若替换脚本没有真正脱离，可能来不及执行或被连带结束。
+    这里用 DETACHED_PROCESS + `cmd /c start` 让脚本成为独立进程。
+
+    返回 True 表示替换脚本已成功启动（调用方可以安全退出当前程序）；
+    返回 False 表示三种方式都失败——此时【不会】终止程序，避免"没更新也没退出提示"。
     """
     try:
         if sys.platform == "win32":
@@ -352,14 +370,18 @@ def run_update_bat(bat_path):
             flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
             subprocess.Popen(["cmd.exe", "/c", "start", "", bat_path],
                              creationflags=flags, close_fds=True)
-        else:
-            subprocess.Popen(["cmd", "/c", bat_path], start_new_session=True)
+            return True
+        subprocess.Popen(["cmd", "/c", bat_path], start_new_session=True)
+        return True
     except Exception:
-        try:
-            os.startfile(bat_path)
-        except Exception:
-            try:
-                subprocess.Popen([bat_path], shell=True)
-            except Exception:
-                pass
-    os._exit(0)
+        pass
+    try:
+        os.startfile(bat_path)
+        return True
+    except Exception:
+        pass
+    try:
+        subprocess.Popen([bat_path], shell=True)
+        return True
+    except Exception:
+        return False
